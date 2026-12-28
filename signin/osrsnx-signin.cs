@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// osrsnx Sign-in: signs a Nintendo Switch 2 running osrsnx in to a Jagex
+// osrsnx Sign-in: signs a Nintendo Switch (Switch 1 port) running osrsnx in to a Jagex
 // account, with this PC's own browser.
 //
 // The console cannot show Jagex's sign-in page (its browser refuses osrsnx's
@@ -165,7 +165,7 @@ namespace Osrsnx
 
             var intro = new Label
             {
-                Text = "1. On the Switch 2, start osrsnx and tap \"Sign in with Jagex\".\n" +
+                Text = "1. On the Switch, start osrsnx and tap \"Sign in with Email / Username\".\n" +
                        "2. Choose the console below and press Sign in: Jagex's page opens in your browser.\n" +
                        "3. Sign in. When the browser asks to open osrsnx Sign-in, allow it.",
                 Location = new Point(12, 10),
@@ -303,7 +303,7 @@ namespace Osrsnx
                 consoles.SelectedIndex = 0;
             status.Text = found.Count > 0
                 ? "Choose the console and press Sign in."
-                : "No console is waiting for a sign-in yet. In osrsnx, tap \"Sign in with Jagex\"\n" +
+                : "No console is waiting for a sign-in yet. In osrsnx, tap \"Sign in with Email / Username\"\n" +
                   "(same network as this PC), or type the console's IP address.";
             UpdateButtons();
         }
@@ -353,7 +353,7 @@ namespace Osrsnx
             catch (Exception)
             {
                 Finish("The console at " + ip + " is not waiting for a sign-in.\n" +
-                       "In osrsnx, tap \"Sign in with Jagex\" first, then press Sign in here.");
+                       "In osrsnx, tap \"Sign in with Email / Username\" first, then press Sign in here.");
                 return;
             }
             try

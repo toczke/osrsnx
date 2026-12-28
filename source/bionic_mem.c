@@ -229,11 +229,14 @@ int b_posix_memalign(void** out, size_t alignment, size_t size) {
 struct b_mallinfo b_mallinfo(void) {
     struct b_mallinfo mi;
     memset(&mi, 0, sizeof(mi));
-    const u64 total = heapGetTotalSize();
-    const u64 free_ = heapGetFreeSize();
+    // Switch 1: libnx has no heapGetTotalSize/heapGetFreeSize; report the
+    // process's memory use instead (libounce helper -> svcGetInfo).
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
     mi.arena = total;
-    mi.fordblks = free_;
-    mi.uordblks = total - free_;
+    mi.fordblks = total > used ? total - used : 0;
+    mi.uordblks = used;
     return mi;
 }
 

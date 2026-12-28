@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: MIT
  * osrsnx: an ELF loader for the engine's shared library.
+ *
+ * Switch 1 port: instead of kaiHEN's RO service (kaihenMapJitImage), the
+ * relocated heap pages are mapped into the process's code address space with
+ * svcMapProcessCodeMemory() and each run of pages gets its permission with
+ * svcSetProcessMemoryPermission(). This is the same method the Switch 1
+ * Android ports use (e.g. gtasa_nx so_finalize). It needs the JIT syscalls
+ * (0x4B/0x4C and 0x73/0x77/0x78) hinted by the homebrew loader, which
+ * hbloader does in title override mode.
  */
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
-#include <kaihen.h>
 
 #include "elf_loader.h"
 #include "osrsnx.h"
@@ -284,33 +291,71 @@ int so_load(SoModule* mod, const char* name, const void* file, size_t file_size,
         if (perm[a / PAGE] == PERM_RW)
             perm[a / PAGE] = PERM_R;
 
-    KaihenJitImageRange* ranges = calloc(pages, sizeof(*ranges));
-    size_t nranges = 0;
-    for (size_t p = 0; p < pages;) {
-        const uint8_t v = perm[p];
-        size_t q = p + 1;
-        while (q < pages && perm[q] == v)
-            q++;
-        if (v == PERM_RW || v == PERM_RX) {
-            ranges[nranges].offset = p * PAGE;
-            ranges[nranges].size = (q - p) * PAGE;
-            ranges[nranges].permission = v == PERM_RX ? Perm_Rx : Perm_Rw;
-            nranges++;
-        }
-        p = q;
+    // Pages in the gaps between segments are never accessed; keep them
+    // writable rather than leaving them at whatever the mapping defaults to.
+    size_t nrx = 0, nrw = 0, nrr = 0;
+    for (size_t p = 0; p < pages; p++) {
+        if (perm[p] == PERM_NONE)
+            perm[p] = PERM_RW;
+        if (perm[p] == PERM_RX) nrx++;
+        else if (perm[p] == PERM_RW) nrw++;
+        else nrr++;
     }
-    free(perm);
 
+    /* Switch 1: map the relocated heap pages at the code address (dest), then
+     * set one permission per run of pages. The kernel refuses W->X on code
+     * memory, so the executable runs go first, then writable, then RELRO. */
     armDCacheFlush(src, mod->size);
-    Result r = kaihenMapJitImage(dest, src, mod->size, ranges, nranges);
+    const Handle own = envGetOwnProcessHandle();
+    Result r = svcMapProcessCodeMemory(own, (u64)dest, (u64)src, mod->size);
+    if (R_SUCCEEDED(r)) {
+        static const uint8_t order[3] = {PERM_RX, PERM_RW, PERM_R};
+        static const u32 prot[3] = {Perm_Rx, Perm_Rw, Perm_R};
+        for (int o = 0; o < 3 && R_SUCCEEDED(r); o++) {
+            const uint8_t want = order[o];
+            for (size_t p = 0; p < pages && R_SUCCEEDED(r);) {
+                if (perm[p] != want) {
+                    p++;
+                    continue;
+                }
+                size_t q = p + 1;
+                while (q < pages && perm[q] == want)
+                    q++;
+                const u64 addr = (u64)dest + (u64)p * PAGE;
+                const u64 len = (u64)(q - p) * PAGE;
+                r = svcSetProcessMemoryPermission(own, addr, len, prot[o]);
+                if (R_FAILED(r) && prot[o] == Perm_R) {
+                    // Not every kernel accepts read-only here; RW is harmless for RELRO.
+                    LOGW("so_load: Perm_R at %p (%zu bytes) refused (0x%x); leaving it RW", (void*)addr, (size_t)len, r);
+                    r = svcSetProcessMemoryPermission(own, addr, len, Perm_Rw);
+                }
+                if (R_FAILED(r))
+                    LOGE("so_load: svcSetProcessMemoryPermission(%p, %zu bytes, perm %u) failed: 0x%x", (void*)addr,
+                         (size_t)len, prot[o], r);
+                p = q;
+            }
+        }
+    } else {
+        LOGE("so_load: svcMapProcessCodeMemory(%p <- %p, %zu bytes) failed: 0x%x", dest, src, mod->size, r);
+    }
+    VirtmemReservation* rv = R_SUCCEEDED(r) ? virtmemAddReservation(dest, mod->size) : NULL;
+    if (R_SUCCEEDED(r) && !rv) {
+        LOGE("so_load: virtmemAddReservation(%p, %zu) failed", dest, mod->size);
+        r = MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
+    }
     virtmemUnlock();
-    free(ranges);
+    free(perm);
     if (R_FAILED(r)) {
-        LOGE("so_load: kaihenMapJitImage(%p, %zu bytes, %zu ranges) failed: 0x%x", dest, mod->size, nranges, r);
+        if (rv) {
+            virtmemLock();
+            virtmemRemoveReservation(rv);
+            virtmemUnlock();
+        }
         free(src);
         return -1;
     }
     armICacheInvalidate(dest, mod->size);
+    LOGI("so_load: mapped %p <- heap %p, %zu pages (%zu RX, %zu RW, %zu R)", dest, src, pages, nrx, nrw, nrr);
 
     // From here the image is read at its run address only.
     const uint8_t* img = (const uint8_t*)mod->base;
@@ -332,8 +377,8 @@ int so_load(SoModule* mod, const char* name, const void* file, size_t file_size,
     if (find_dyn(mod->dynamic, DT_INIT))
         LOGW("so_load: %s has DT_INIT, which is not run", name);
 
-    LOGI("so_load: %s mapped at 0x%lx-0x%lx (%zu ranges), text 0x%lx-0x%lx, %u symbols, %u unresolved",
-         name, (unsigned long)mod->base, (unsigned long)(mod->base + mod->size), nranges,
+    LOGI("so_load: %s mapped at 0x%lx-0x%lx, text 0x%lx-0x%lx, %u symbols, %u unresolved",
+         name, (unsigned long)mod->base, (unsigned long)(mod->base + mod->size),
          (unsigned long)mod->text_start, (unsigned long)mod->text_end, mod->symcount, mod->unresolved);
     return 0;
 }

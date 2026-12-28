@@ -9,7 +9,7 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/de
 endif
 
 TOPDIR ?= $(CURDIR)
-include $(DEVKITPRO)/libounce/switch2_rules
+include $(DEVKITPRO)/libnx/switch_rules
 
 #---------------------------------------------------------------------------------
 # TARGET is the name of the output
@@ -52,7 +52,7 @@ INCLUDES	:=	include
 #---------------------------------------------------------------------------------
 # options for code generation
 #---------------------------------------------------------------------------------
-ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
+ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fno-strict-aliasing -std=gnu17 -D_GNU_SOURCE \
 			$(ARCH) $(DEFINES)
@@ -66,13 +66,18 @@ ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) \
 			-Wl,--wrap=abort,--wrap=exit,--wrap=_exit,--wrap=__assert_func,--wrap=pthread_create,--wrap=svcBreak,--wrap=diagAbortWithResult
 
-LIBS	:= -lEGL -lkaihen -lz -lnx -lm
+# Switch 1, newer Mesa: danfromtico/mesa-switch 26.3.1 (Gallium nvc0 + EGL/GLES,
+# built with build-opengl.sh; staged under osrs/build/mesa26-install).
+MESA_SDK_ROOT ?= $(TOPDIR)/../../build/mesa26-install/opt/devkitpro/portlibs/switch
+LIBS	:= -Wl,--start-group -lEGL -lGLESv2 -lglapi -lmesa_util -lmesa_util_simd -lblake3 -lmesa_util_c11 \
+			-lnouveau_ws -lnouveau_horizon -lnvidia_headers_c -lnir -lvtn -lcompiler -lxmlconfig \
+			-Wl,--end-group -lexpat -lzstd -lstdc++ -lz -lnx -lm
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing
 # include and lib
 #---------------------------------------------------------------------------------
-LIBDIRS	:= $(PORTLIBS) $(LIBNX)
+LIBDIRS	:= $(MESA_SDK_ROOT) $(PORTLIBS) $(LIBNX)
 
 
 #---------------------------------------------------------------------------------

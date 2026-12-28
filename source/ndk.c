@@ -513,12 +513,38 @@ void b_glCopyImageSubDataEXT(GLuint src, GLenum st, GLint sl, GLint sx, GLint sy
     fn(src, st, sl, sx, sy, sz, dst, dt, dl, dx, dy, dz, w, h, d);
 }
 
+/* GL_OES_mapbuffer's access enums (not in GLES3/gl31.h). */
+#define GL_READ_ONLY_OES  0x88B9
+#define GL_WRITE_ONLY_OES 0x88BA
+#define GL_READ_WRITE_OES 0x88BB
+
 void* b_glMapBufferOES(GLenum target, GLenum access) {
     static PFN_MapBuffer fn;
     if (!fn) {
         fn = (PFN_MapBuffer)eglGetProcAddress("glMapBufferOES");
         if (!fn)
-            fatal("glMapBufferOES is not available from the driver");
+            fn = (PFN_MapBuffer)eglGetProcAddress("glMapBuffer");
     }
-    return fn(target, access);
+    if (fn)
+        return fn(target, access);
+    // Switch 1 Mesa (26.x) no longer resolves the OES alias by name through
+    // eglGetProcAddress: map the whole buffer with glMapBufferRange instead,
+    // which is what the OES entry point does on a GLES 3 driver.
+    GLint size = 0;
+    glGetBufferParameteriv(target, GL_BUFFER_SIZE, &size);
+    if (size <= 0)
+        return NULL;
+    GLbitfield flags;
+    switch (access) {
+    case GL_READ_ONLY_OES:
+        flags = GL_MAP_READ_BIT;
+        break;
+    case GL_WRITE_ONLY_OES:
+        flags = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT;
+        break;
+    default:   // GL_READ_WRITE_OES
+        flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT;
+        break;
+    }
+    return glMapBufferRange(target, 0, size, flags);
 }

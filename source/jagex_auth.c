@@ -769,6 +769,16 @@ static bool run(void (*fn)(void*), void* arg, const char* what) {
 }
 
 void jagex_auth_start(void) {
+    /* Switch 1 port: the game's sign-in UI calls authenticateWithJagexWeb again
+     * while the first request is still waiting for the PC (every tap, and its
+     * own retry loop).  Reporting 1401 for those made the game show its
+     * "no internet" error and give up on the real request, so keep the request
+     * that is already waiting and answer the new one with silence: its result
+     * comes from that request (1499/-3, or 1402 when it times out). */
+    if (g_busy) {
+        LOGW("jagexweb: sign-in already waiting for osrsnx Sign-in; ignoring the new request");
+        return;
+    }
     if (!run(sign_in, NULL, "sign-in"))
         finish("", 1401);
 }

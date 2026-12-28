@@ -83,9 +83,10 @@ long b_sysconf(int name) {
 unsigned long b_getauxval(unsigned long type) {
     switch (type) {
     case B_AT_HWCAP:
-        return HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_CRC32 |
-               HWCAP_ATOMICS | HWCAP_FPHP | HWCAP_ASIMDHP | HWCAP_ASIMDRDM | HWCAP_LRCPC | HWCAP_DCPOP |
-               HWCAP_ASIMDDP;
+        /* Switch 1 (Tegra X1, Cortex-A57, ARMv8.0): NO LSE atomics (HWCAP_ATOMICS), no FP16,
+           RDMA, LRCPC, DCPOP or ASIMDDP. Advertise only what the A57 really has - the engine
+           otherwise emits LSE instructions (ldaddal etc.) that fault on the A57. */
+        return HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_CRC32;
     case B_AT_HWCAP2:
         return 0;
     case B_AT_PAGESZ:

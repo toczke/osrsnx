@@ -1,0 +1,179 @@
+diff --git a/src/gallium/drivers/nouveau/nv50/nv50_resource.c b/src/gallium/drivers/nouveau/nv50/nv50_resource.c
+index c82491e..66317ec 100644
+--- a/src/gallium/drivers/nouveau/nv50/nv50_resource.c
++++ b/src/gallium/drivers/nouveau/nv50/nv50_resource.c
+@@ -65,8 +65,20 @@ nv50_framebuffer_init(struct pipe_context *pctx,
+ void
+ nv50_invalidate_resource(struct pipe_context *pipe, struct pipe_resource *res)
+ {
+-   if (res->target == PIPE_BUFFER)
++   if (res->target == PIPE_BUFFER) {
++#ifdef __SWITCH__
++      /* SWITCH r2: nouveau_buffer_invalidate() can call
++       * invalidate_resource_storage() which resets this context's bufctx bins;
++       * serialize with any other thread validating the shared pushbuf. */
++      struct nouveau_context *nv = (struct nouveau_context *)pipe;
++
++      nouveau_screen_submission_lock(nv->screen);
++      nouveau_buffer_invalidate(pipe, res);
++      nouveau_screen_submission_unlock(nv->screen);
++#else
+       nouveau_buffer_invalidate(pipe, res);
++#endif
++   }
+ }
+ 
+ struct pipe_memory_object *
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_state.c b/src/gallium/drivers/nouveau/nvc0/nvc0_state.c
+index 7b6ef62..7937ec3 100644
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_state.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_state.c
+@@ -842,6 +842,9 @@ nvc0_set_constant_buffer(struct pipe_context *pipe,
+    const unsigned s = nvc0_shader_stage(shader);
+    const unsigned i = index;
+ 
++   /* SWITCH r2: bufctx_reset below mutates the context's bufctx lists; another thread may validate the shared pushbuf */
++   nvc0_screen_state_lock(nvc0->screen);
++
+    if (unlikely(shader == MESA_SHADER_COMPUTE)) {
+       if (nvc0->constbuf[s][i].user)
+          nvc0->constbuf[s][i].u.buf = NULL;
+@@ -886,6 +889,8 @@ nvc0_set_constant_buffer(struct pipe_context *pipe,
+       nvc0->constbuf_valid[s] &= ~(1 << i);
+       nvc0->constbuf_coherent[s] &= ~(1 << i);
+    }
++
++   nvc0_screen_state_unlock(nvc0->screen);
+ }
+ 
+ /* =============================================================================
+@@ -948,6 +953,9 @@ nvc0_set_framebuffer_state(struct pipe_context *pipe,
+ {
+     struct nvc0_context *nvc0 = nvc0_context(pipe);
+ 
++   /* SWITCH r2: see nvc0_set_constant_buffer() */
++   nvc0_screen_state_lock(nvc0->screen);
++
+     nouveau_bufctx_reset(nvc0->bufctx_3d, NVC0_BIND_3D_FB);
+ 
+     nvc0_framebuffer_init(pipe, fb, nvc0->fb_cbufs, &nvc0->fb_zsbuf);
+@@ -956,6 +964,8 @@ nvc0_set_framebuffer_state(struct pipe_context *pipe,
+     nvc0->dirty_3d |= NVC0_NEW_3D_FRAMEBUFFER | NVC0_NEW_3D_SAMPLE_LOCATIONS |
+        NVC0_NEW_3D_TEXTURES;
+     nvc0->dirty_cp |= NVC0_NEW_CP_TEXTURES;
++
++   nvc0_screen_state_unlock(nvc0->screen);
+ }
+ 
+ static void
+@@ -1065,6 +1075,9 @@ nvc0_set_vertex_buffers(struct pipe_context *pipe,
+     struct nvc0_context *nvc0 = nvc0_context(pipe);
+     unsigned i;
+ 
++   /* SWITCH r2: see nvc0_set_constant_buffer() */
++   nvc0_screen_state_lock(nvc0->screen);
++
+     nouveau_bufctx_reset(nvc0->bufctx_3d, NVC0_BIND_3D_VTX);
+     nvc0->dirty_3d |= NVC0_NEW_3D_ARRAYS;
+ 
+@@ -1083,6 +1096,7 @@ nvc0_set_vertex_buffers(struct pipe_context *pipe,
+        nvc0->vbo_user &= clear_mask;
+        nvc0->constant_vbos &= clear_mask;
+        nvc0->vtxbufs_coherent &= clear_mask;
++       nvc0_screen_state_unlock(nvc0->screen);
+        return;
+     }
+ 
+@@ -1102,6 +1116,8 @@ nvc0_set_vertex_buffers(struct pipe_context *pipe,
+              nvc0->vtxbufs_coherent &= ~(1 << dst_index);
+        }
+     }
++
++   nvc0_screen_state_unlock(nvc0->screen);
+ }
+ 
+ static void
+@@ -1402,14 +1418,21 @@ nvc0_set_shader_buffers(struct pipe_context *pipe,
+                         const struct pipe_shader_buffer *buffers,
+                         unsigned writable_bitmask)
+ {
++   struct nvc0_context *nvc0 = nvc0_context(pipe);
+    const unsigned s = nvc0_shader_stage(shader);
+-   if (!nvc0_bind_buffers_range(nvc0_context(pipe), s, start, nr, buffers))
++
++   /* SWITCH r2: nvc0_bind_buffers_range() resets NVC0_BIND_3D_BUF/CP_BUF. */
++   nvc0_screen_state_lock(nvc0->screen);
++   if (!nvc0_bind_buffers_range(nvc0, s, start, nr, buffers)) {
++      nvc0_screen_state_unlock(nvc0->screen);
+       return;
++   }
+ 
+    if (s == 5)
+-      nvc0_context(pipe)->dirty_cp |= NVC0_NEW_CP_BUFFERS;
++      nvc0->dirty_cp |= NVC0_NEW_CP_BUFFERS;
+    else
+-      nvc0_context(pipe)->dirty_3d |= NVC0_NEW_3D_BUFFERS;
++      nvc0->dirty_3d |= NVC0_NEW_3D_BUFFERS;
++   nvc0_screen_state_unlock(nvc0->screen);
+ }
+ 
+ static inline void
+@@ -1439,6 +1462,9 @@ nvc0_set_global_bindings(struct pipe_context *pipe,
+    if (!nr)
+       return;
+ 
++   /* SWITCH r2: see nvc0_set_constant_buffer() */
++   nvc0_screen_state_lock(nvc0->screen);
++
+    if (nvc0->global_residents.size < (end * sizeof(struct pipe_resource *))) {
+       const unsigned old_size = nvc0->global_residents.size;
+       if (util_dynarray_resize(&nvc0->global_residents, struct pipe_resource *, end)) {
+@@ -1446,6 +1472,7 @@ nvc0_set_global_bindings(struct pipe_context *pipe,
+                 nvc0->global_residents.size - old_size);
+       } else {
+          NOUVEAU_ERR("Could not resize global residents array\n");
++         nvc0_screen_state_unlock(nvc0->screen);
+          return;
+       }
+    }
+@@ -1467,6 +1494,8 @@ nvc0_set_global_bindings(struct pipe_context *pipe,
+    nouveau_bufctx_reset(nvc0->bufctx_cp, NVC0_BIND_CP_GLOBAL);
+ 
+    nvc0->dirty_cp |= NVC0_NEW_CP_GLOBALS;
++
++   nvc0_screen_state_unlock(nvc0->screen);
+ }
+ 
+ void
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c b/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c
+index a97dd42..7bdf3bc 100644
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c
+@@ -1597,6 +1597,27 @@ nvc0_blit_3d(struct nvc0_context *nvc0, const struct pipe_blit_info *info)
+ 
+    /* restore viewport transform */
+    IMMED_NVC0(push, NVC0_3D(VIEWPORT_TRANSFORM_EN), 1);
++
++   /* SWITCH r10: the blit above set SCISSOR_HORIZ/VERT(0) to its destination
++    * rectangle.  Restore the tracked scissor for viewport 0 so that later draws
++    * are not clipped by the blit rectangle (with the scissor test disabled st
++    * does not re-emit scissor state, and the blitter's write bypasses the
++    * tracked scissors state).
++    * nvc0->rast is restored by post_blit and is NULL if no rasterizer
++    * state was ever set (startup glGenerateMipmap): no scissor test then.
++    */
++   {
++      struct pipe_scissor_state *s = &nvc0->scissors[0];
++
++      BEGIN_NVC0(push, NVC0_3D(SCISSOR_HORIZ(0)), 2);
++      if (nvc0->rast && nvc0->rast->pipe.scissor) {
++         PUSH_DATA(push, (s->maxx << 16) | s->minx);
++         PUSH_DATA(push, (s->maxy << 16) | s->miny);
++      } else {
++         PUSH_DATA(push, (0xffff << 16) | 0);
++         PUSH_DATA(push, (0xffff << 16) | 0);
++      }
++   }
+    if (screen->eng3d->oclass >= TU102_3D_CLASS)
+       IMMED_NVC0(push, SUBC_3D(TU102_3D_SET_COLOR_RENDER_TO_ZETA_SURFACE), 0);
+    else if (serialize)

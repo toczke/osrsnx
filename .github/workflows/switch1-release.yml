@@ -1,0 +1,203 @@
+name: Switch 1 build & release
+
+# Builds osrsnx for the Nintendo Switch 1 (the `switch1` branch) in the
+# devkitPro devkitA64 container and publishes a release when a new Old School
+# RuneScape APK appears on Google Play.
+#
+# This file lives on BOTH main and switch1: schedule and workflow_dispatch
+# only run from the default branch, so every job checks out `switch1`.
+#
+#   schedule (daily 06:23 UTC)  Google Play version != switch1/apk-version.txt
+#                               -> build + release switch1-v<app>-apk<version>
+#                               -> commit the new version to apk-version.txt
+#   push to switch1             build only (artifacts on the run page)
+#   push tag switch1-v*         build + release under that tag
+#   workflow_dispatch           build; release when make_release is ticked
+#                               (apk_version can be filled in explicitly)
+
+on:
+  push:
+    branches: [switch1]
+    tags: ['switch1-v*']
+    paths:
+      - 'source/**'
+      - 'include/**'
+      - 'Makefile'
+      - 'icon.jpg'
+      - 'signin/osrsnx-signin.cs'
+      - 'signin/build.bat'
+      - 'switch1/**'
+      - '.github/workflows/switch1-release.yml'
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: 'Publish a GitHub release too'
+        type: boolean
+        default: false
+      apk_version:
+        description: 'Old School RuneScape APK version for the release notes (empty = switch1/apk-version.txt)'
+        type: string
+        default: ''
+  schedule:
+    # Daily, 06:23 UTC: look up the newest Old School RuneScape APK on Google
+    # Play; if it differs from switch1/apk-version.txt, build and release.
+    - cron: '23 6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: switch1-release
+  cancel-in-progress: false
+
+jobs:
+  check-apk:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      recorded: ${{ steps.check.outputs.recorded }}
+      changed: ${{ steps.check.outputs.changed }}
+      app_version: ${{ steps.check.outputs.app_version }}
+      tag: ${{ steps.check.outputs.tag }}
+      build: ${{ steps.check.outputs.build }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || 'switch1' }}
+      - name: What should this run do?
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          MAKE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.make_release || '' }}
+          APK_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.apk_version || '' }}
+        run: |
+          python3 -m pip install --quiet google-play-scraper
+          python3 switch1/ci/check_apk.py \
+            --file switch1/apk-version.txt \
+            --override "$APK_OVERRIDE" \
+            --github-output "$GITHUB_OUTPUT"
+
+  build-nro:
+    needs: check-apk
+    if: needs.check-apk.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || 'switch1' }}
+      - name: Cache the patched Mesa 26 SDK
+        id: mesa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.mesa/mesa26-install
+          key: mesa-switch-d952058-${{ hashFiles('switch1/mesa-switch.patch', 'switch1/mesa-build.sh') }}
+      - name: Build Mesa 26 (danfromtico/mesa-switch d952058 + switch1 patches)
+        if: steps.mesa-cache.outputs.cache-hit != 'true'
+        run: |
+          MESA_SRC="$GITHUB_WORKSPACE/.mesa/mesa-switch" \
+          MESA_BUILD="$GITHUB_WORKSPACE/.mesa/mesa26-build" \
+          MESA_DESTDIR="$GITHUB_WORKSPACE/.mesa/mesa26-install" \
+            bash switch1/mesa-build.sh
+          rm -rf "$GITHUB_WORKSPACE/.mesa/mesa-switch" "$GITHUB_WORKSPACE/.mesa/mesa26-build"
+      - name: Build osrsnx.nro
+        run: |
+          make -j"$(nproc)" MESA_SDK_ROOT="$GITHUB_WORKSPACE/.mesa/mesa26-install/opt/devkitpro/portlibs/switch"
+          ls -l osrsnx.nro
+          sha256sum osrsnx.nro | tee osrsnx.nro.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osrsnx-nro
+          path: |
+            osrsnx.nro
+            osrsnx.nro.sha256
+          if-no-files-found: error
+
+  build-signin:
+    needs: check-apk
+    if: needs.check-apk.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || 'switch1' }}
+      - name: Build osrsnx-signin.exe (Windows' .NET Framework 4 csc)
+        shell: cmd
+        run: call signin\build.bat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osrsnx-signin-exe
+          path: signin/osrsnx-signin.exe
+          if-no-files-found: error
+
+  release:
+    needs: [check-apk, build-nro, build-signin]
+    if: needs.check-apk.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || 'switch1' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: osrsnx-nro
+          path: artifacts/nro
+      - uses: actions/download-artifact@v4
+        with:
+          name: osrsnx-signin-exe
+          path: artifacts/exe
+      - name: Package osrsnx-<app>-switch1.zip
+        env:
+          APK_VERSION: ${{ needs.check-apk.outputs.version }}
+        run: |
+          python3 switch1/ci/package.py \
+            --nro artifacts/nro/osrsnx.nro \
+            --exe artifacts/exe/osrsnx-signin.exe \
+            --apk-version "$APK_VERSION" \
+            --out dist
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-apk.outputs.tag }}
+          APP_VERSION: ${{ needs.check-apk.outputs.app_version }}
+          APK_VERSION: ${{ needs.check-apk.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP="$(ls dist/osrsnx-*-switch1.zip)"
+          NRO_SHA="$(sha256sum artifacts/nro/osrsnx.nro | cut -d' ' -f1)"
+          EXE_SHA="$(sha256sum artifacts/exe/osrsnx-signin.exe | cut -d' ' -f1)"
+          cat > dist/notes.md <<EOF
+          osrsnx $APP_VERSION for Nintendo Switch 1 - built for Old School RuneScape APK $APK_VERSION
+
+          Unzip; copy everything in the sd folder to the root of the SD card; put
+          your own base.apk and split_config.arm64_v8a.apk next to
+          PUT-YOUR-APKS-HERE.txt; keep pc/osrsnx-signin.exe on the Windows PC.
+          README.txt inside the zip has the details (start in title mode,
+          sign-in, troubleshooting).
+
+          - osrsnx.nro sha256: $NRO_SHA
+          - osrsnx-signin.exe sha256: $EXE_SHA
+
+          Built because Old School RuneScape APK $APK_VERSION is the newest on
+          Google Play and differs from the version recorded in switch1/apk-version.txt.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" \
+              --title "osrsnx $APP_VERSION - Switch 1 - APK $APK_VERSION" \
+              --notes-file dist/notes.md
+          fi
+      - name: Record the APK version on the switch1 branch
+        if: github.event_name == 'schedule' && needs.check-apk.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${{ needs.check-apk.outputs.version }}" > switch1/apk-version.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add switch1/apk-version.txt
+          git commit -m "switch1: target Old School RuneScape APK ${{ needs.check-apk.outputs.version }}"
+          git push origin HEAD:switch1

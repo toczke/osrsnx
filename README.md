@@ -1,5 +1,14 @@
 # osrsnx
 
+> **Nintendo Switch 1 port — branch `switch1`.** This branch ports osrsnx to the
+> Switch 1 (Atmosphere homebrew, libnx, Mesa 26 for Switch 1). What changed and
+> how to build it: [`switch1/README.md`](switch1/README.md); the end-user README
+> is [`switch1/release-files/README.txt`](switch1/release-files/README.txt).
+> Builds and releases are made by
+> [`.github/workflows/switch1-release.yml`](.github/workflows/switch1-release.yml)
+> (a new Old School RuneScape APK on Google Play triggers a release). The text
+> below is the upstream Switch 2 README.
+
 Old School RuneScape's Android engine, running natively on a Switch 2 with kaiHEN.
 
 osrsnx loads the engine library (`liblibs.hal.system.osclient.so`) straight
